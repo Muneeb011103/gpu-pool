@@ -3,6 +3,7 @@ is never made short of memory and the real queue is never touched.   python -X u
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -42,7 +43,7 @@ class Queue:
     def __init__(self, name, **settings):
         self.folder = Path(tempfile.mkdtemp(prefix=f"gpu_pool_{name}_"))
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("GPU_POOL")} | {"GPU_POOL_STATE": str(self.folder)}
-        (self.folder / "settings.test.json").write_text(json.dumps(dict(other_lock="", colab=dict(python=""), **settings)))
+        (self.folder / "settings.test.json").write_text(json.dumps(dict(other_lock="", colab=dict(python="")) | settings))
         (self.folder / "count.py").write_text(COUNT)
         self.pretend()
 
@@ -107,6 +108,11 @@ class Queue:
             except ValueError:
                 break
         kill(self.guard())
+        for _ in range(20):
+            shutil.rmtree(self.folder, ignore_errors=True)
+            if not self.folder.exists():
+                return
+            time.sleep(0.2)
 
 
 def kill(pid):
@@ -245,6 +251,22 @@ class Life(unittest.TestCase):
         j = q.until(id, lambda j: j["state"] in ("done", "failed"), 60)
         self.assertIn("stopped at", q.log(id))
         self.assertEqual(j["code"], 0)
+
+    def test_a_render_takes_turns_with_another_program_that_has_its_own_lock(self):
+        name = f"Local\\gpu_pool_test_{os.getpid()}"
+        q = self.queue("lock", other_lock=name)
+        hold = f"import sys, time; sys.path.insert(0, r'{HOME}'); import measure; t = measure.Turn({name!r}); print(t.take(), flush=True); time.sleep(90)"
+        other = subprocess.Popen([sys.executable, "-c", hold], stdout=subprocess.PIPE, text=True, env=q.env)
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
+        self.assertEqual(other.stdout.readline().strip(), "True")
+        self.addCleanup(other.stdout.close)
+        id = q.submit("--vram", 2, *q.python("pass"))
+        light = q.submit("--vram", 1, "--light", *q.python("pass"))
+        q.until(light, lambda j: j["state"] == "done")
+        self.assertEqual(q.job(id)["state"], "waiting", "it did not wait for the other program")
+        other.kill()  # also a program that crashes gives its lock back
+        q.until(id, lambda j: j["state"] == "done")
 
     def test_small_things(self):
         q = self.queue("small")
