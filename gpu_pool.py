@@ -12,6 +12,7 @@ layout check, a small model). --can-resume says that the job goes on where it st
 --done-files "out/*.png" --of 240 shows how far it is. For Colab add --colab "<linux command>" --send <file or folder>... --fetch <folder> [--cards L4,T4]; with
 both a local command and --colab the pool takes the better place. A job that uses more than it asked for is watched, and next time the pool asks for the real need."""
 
+import csv
 import io
 import json
 import os
@@ -25,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import blackbox
 import guard
 import measure
+import pressure
 import rules
 import runner
 from runner import say
@@ -245,6 +247,7 @@ def seen(store):
     while time.time() < until:
         live = sight.now()
         if live:
+            live.setdefault("level", pressure.level(live, settings()))  # measured here, because the guard has nothing to tell yet
             return live
         time.sleep(0.5)
     sys.exit("gpu-pool: the card and the memory cannot be measured; see state/logs/guard.log")
@@ -274,6 +277,8 @@ def picture(store, wide=True):
         if live["locked"] > 0.75 * s["locked_limit"]
         else "   (normal)"
     )
+    if live.get("settling"):
+        out.append(f"the PC has come back from a crash: heavy work starts again in {live['settling']:.0f} min")
     out += [f"locked by drivers: {live['locked'] / 1024:.1f} GB{alarm}", "", "running on this PC"]
     for j in running:
         kind = "HELD" if j["frozen"] else "light" if j["light"] else "render" if j["vram"] else "cpu"
@@ -383,6 +388,12 @@ def doctor(store):
         f"Docker and WSL may take {most or 'half of the memory (Windows default)'}",
         f"that is most of this PC's {live['ram'] / 1024:.0f} GB; 4GB to 6GB in {wsl} leaves room for renders",
     )
+    tasks = subprocess.run(["schtasks", "/query", "/fo", "csv", "/v"], capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW).stdout.decode(
+        "utf8", "replace"
+    )
+    own = [row for row in csv.reader(io.StringIO(tasks)) if len(row) > 11 and "docker desktop.exe" in row[8].lower() and row[11].lower() == "enabled"]
+    help = f"the scheduled task {own[0][1]} starts it; `Disable-ScheduledTask` in an administrator window ends that" if own else ""
+    check(not own, "no hidden task starts Docker at the sign-in" if not own else "a hidden task starts Docker at every sign-in", help)
     drive = shutil.disk_usage(STATE).free / 1e9
     check(drive > 10, f"{drive:.0f} GB free on the drive of the pool")
     leaks = {j.get("signature") or j["name"]: j["left_behind"] for j in store.last(200) if j.get("left_behind")}

@@ -81,10 +81,12 @@ The decisions are plain functions in `rules.py` (who may start, what to rent) an
 | holding is not enough, or takes longer than 15 minutes | the job that loses least goes back into the queue and asks for its real need |
 | one program takes memory without end | it is stopped by a limit of Windows before the PC runs dry |
 | a job needs more than this PC has | refused at once, or sent to Colab when it has a Colab command |
-| memory is only full of idle programs | they are asked to give back what they do not use |
+| memory is full of idle programs, also when no job waits or runs | they are asked to give back what they do not use, before the PC runs dry |
 | drivers hold 4 GB or more locked | nothing new starts on this card until the PC is restarted; some program leaves memory behind (`leak_test.py` finds it) |
 | the PC crashed | submitted jobs start again, jobs on rented machines go on. A job that was running during two crashes is not started a third time |
+| the PC has just come back from a crash | nothing heavy starts in the first 10 minutes after the sign-in, when Windows and all self-starting programs take their memory. For a day, a sleeping card is woken only with twice the usual free memory |
 | the window or agent of a `run` is closed | all programs of that job end and the place is free |
+| the code of gpu-pool is changed | the guard first tries the new code in a program of its own; when it fails, the old one goes on |
 | the guard dies | held jobs wake up, jobs measure for themselves, and the next look starts a new guard |
 
 **After a crash of the PC** `gpu-pool crashes` shows Windows' stop code, which jobs were there, and the last measurements before it. These are written to disk every few seconds.
@@ -132,6 +134,18 @@ All three had the stop code 0x10E (`VIDEO_MEMORY_MANAGEMENT_INTERNAL`) with the 
 So gpu-pool asks Windows whether the card is awake before it asks the driver anything, never wakes a sleeping card to look, wakes it for a job only when enough memory is free, and stops new work when drivers hold too much memory. `nvidia-smi` wakes the card too: use `gpu-pool status`.
 
 After a crash, choose **Restart**, not **Shut down**: with Windows' fast startup, "Shut down" keeps the drivers' state.
+
+## Docker and WSL
+
+Their virtual machine may take half of the PC's memory by default, and it keeps much of what it once took. On a PC with 16 GB, write this into `.wslconfig` in your user folder, and start Docker only when you need it:
+
+```
+[wsl2]
+memory=4GB
+swap=4GB
+```
+
+Look twice whether Docker starts by itself: besides Windows' own list, some PC makers' tools keep one of their own as scheduled tasks. `gpu-pool doctor` shows both the limit and such a task.
 
 ## Limits
 

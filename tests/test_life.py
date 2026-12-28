@@ -43,7 +43,7 @@ class Queue:
     def __init__(self, name, **settings):
         self.folder = Path(tempfile.mkdtemp(prefix=f"gpu_pool_{name}_"))
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("GPU_POOL")} | {"GPU_POOL_STATE": str(self.folder)}
-        (self.folder / "settings.test.json").write_text(json.dumps(dict(other_lock="", colab=dict(python="")) | settings))
+        (self.folder / "settings.test.json").write_text(json.dumps(dict(other_lock="", make_room=False, colab=dict(python="")) | settings))
         (self.folder / "count.py").write_text(COUNT)
         self.pretend()
 
@@ -267,6 +267,61 @@ class Life(unittest.TestCase):
         self.assertEqual(q.job(id)["state"], "waiting", "it did not wait for the other program")
         other.kill()  # also a program that crashes gives its lock back
         q.until(id, lambda j: j["state"] == "done")
+
+    def test_an_idle_program_gives_back_memory_and_keeps_its_data(self):
+        """The guard's own code, but it is shown only one program, so nothing else on this PC is touched."""
+        q = self.queue("room", make_room=True)
+        q.pool("status")
+        code = "import sys; b = bytearray(300 << 20)\nfor i in range(0, len(b), 4096): b[i] = 7\nprint('ready', flush=True); sys.stdin.readline(); print(sum(b[::4096]) == 7 * (len(b) // 4096))"
+        idle = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(idle.kill)
+        idle.stdout.readline()
+        run = (
+            "import sys, time, guard, measure, store; pid = int(sys.argv[1]); g = guard.Guard(store.Store()); only = lambda: {pid: measure.programs()[pid]};"
+            "s = store.settings(); t = time.time(); before = only()[pid]['whole']; live = dict(ram_free=500, at=t);"
+            "g.make_room(s, live, only()); middle = only()[pid]['whole']; g.make_room(s, {**live, 'at': t + 11}, only()); print(before, middle, only()[pid]['whole'])"
+        )
+        r = subprocess.run([sys.executable, "-c", run, str(idle.pid)], env=q.env, cwd=HOME, capture_output=True, text=True, timeout=60)
+        before, middle, after = map(float, r.stdout.strip().split("\n")[-1].split())
+        self.assertGreater(before, 290, r.stderr)
+        self.assertGreater(middle, 290)
+        self.assertLess(after, 60)
+        self.assertEqual(idle.communicate("go\n", timeout=30)[0].strip(), "True")
+
+    def test_a_broken_new_version_does_not_replace_the_guard_and_a_good_one_does(self):
+        q = self.queue("code")
+        code = q.folder / "code"
+        code.mkdir()
+        for f in [*HOME.glob("*.py"), HOME / "settings.json"]:
+            shutil.copy2(f, code / f.name)
+            os.utime(code / f.name, (time.time() - 100,) * 2)
+        guard = subprocess.Popen(
+            [sys.executable, "-X", "utf8", str(code / "guard.py")],
+            env=q.env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf8",
+        )
+        self.addCleanup(guard.kill)
+        self.addCleanup(guard.stdout.close)
+        self.assertIn("the guard starts", guard.stdout.readline())
+        old, rules = time.time() - 20, code / "rules.py"
+        good = rules.read_text("utf8")
+        rules.write_text(good + "\nno_such_name\n", "utf8")
+        os.utime(rules, (old, old))
+        self.assertIn("the old one goes on: NameError", guard.stdout.readline())
+        self.assertIsNone(guard.poll())
+        rules.write_text(good + "\n# better\n", "utf8")
+        os.utime(rules, (old + 5, old + 5))
+        self.assertIn("the guard starts again", guard.stdout.readline())
+        self.assertEqual(guard.wait(20), 0)
+        log = q.folder / "logs" / "guard.log"
+        for _ in range(60):
+            if log.exists() and "the guard starts" in log.read_text("utf8"):
+                break
+            time.sleep(0.3)
+        self.assertNotEqual(q.guard(), guard.pid)
 
     def test_small_things(self):
         q = self.queue("small")

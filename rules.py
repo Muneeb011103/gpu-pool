@@ -40,12 +40,15 @@ def free_for_new(running, live, s, outside_render=False, newcomer=None, now=0):
 def fits(job, running, live, s, outside_render=False, now=0):
     """ "" when this job could start now, else the reason in plain words. The order in the queue is not looked at here."""
     card, ram, commit = free_for_new(running, live, s, outside_render, job, now)
+    if live.get("settling", 0) > 0 and not job["light"]:
+        return f"the PC has just come back from a crash; heavy work starts again in {live['settling']:.0f} min, when Windows has settled"
     if needs_card(job):
         if live.get("locked", 0) >= s["locked_limit"]:
             held = f"drivers hold {live['locked'] / 1024:.1f} GB of the PC's memory locked, which came before every crash that was measured"
             return f"{held}; restart the PC (Restart, not Shut down), then it starts by itself or can be asked again"
-        if live.get("asleep") and live["ram_free"] < s["wake_free"]:
-            wanted, there = s["wake_free"] / 1024, live["ram_free"] / 1024
+        wake_free = live.get("wake_free") or s["wake_free"]
+        if live.get("asleep") and live["ram_free"] < wake_free:
+            wanted, there = wake_free / 1024, live["ram_free"] / 1024
             return f"the card is asleep and is not woken while less than {wanted:.1f} GB of the PC's memory is free; {there:.1f} GB is free now"
         heavy = [j for j in running if not j["light"] and needs_card(j)]
         if not job["light"]:
@@ -111,6 +114,29 @@ def colab_minutes(minutes, card, c, megabytes=0):
 
 def cards_for(job, allowed):  # a job may name the cards it can use; an A100 has no video encoder
     return [n for n in allowed if n in job["cards"]] if job.get("cards") else list(allowed)
+
+
+def after_a_crash(now, signed_in, crashed_at, s):
+    """(minutes until heavy work may start, MB that must be free before a sleeping card is woken). `crashed_at` is when Windows came back
+    from its last crash, or None. The measured crashes came when the card was woken with almost no memory free, and right after a restart
+    a dozen programs start by themselves and take theirs."""
+    if not crashed_at or now - crashed_at > 86400:
+        return 0, s["wake_free"]
+    fresh = signed_in >= crashed_at - 60  # nobody has signed in anew since: this is still the first session after the crash
+    left = s["settle_after_crash"] - (now - signed_in) / 60 if fresh else 0
+    return max(0, left), s["wake_free"] * s["careful_factor"]
+
+
+def room_wanted(live, waiting, s):
+    """Seconds after which idle programs are asked for memory they do not use, or None. It helps a waiting job, and when memory is short it
+    comes before anything worse: with none left, waking the card can stop the whole PC, whoever took the memory."""
+    if not s["make_room"]:
+        return None
+    if live["ram_free"] < s["ram_short"]:
+        return 10
+    if live["ram_free"] < s["ram_low"] or any("GB of memory," in j["why"] or "is not woken" in j["why"] for j in waiting):
+        return 30
+    return None
 
 
 def ask_again(times):

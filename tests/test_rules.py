@@ -344,6 +344,30 @@ class Mature(unittest.TestCase):
         a = on(1, 1, frozen=dict(at=NOW, ram=2000, times=1))
         self.assertIn("held still", r.fits(job(2, 0), [a], live([a]), S))
 
+    def test_after_a_crash_heavy_work_waits_until_windows_has_settled(self):
+        came_back = NOW - 1800
+        left, wake = r.after_a_crash(NOW, NOW - 120, came_back, S)
+        self.assertEqual((left, wake), (S["settle_after_crash"] - 2, 2 * S["wake_free"]))
+        self.assertIn("back from a crash", r.fits(job(1, 3), [], live(settling=left), S))
+        self.assertIn("back from a crash", r.fits(job(1, 0), [], live(settling=left), S))
+        self.assertEqual(r.fits(job(1, 1, light=True), [], live(settling=left), S), "")
+        self.assertEqual(r.after_a_crash(NOW, NOW - 3600, came_back - 1900, S)[0], 0)  # it has settled
+        self.assertEqual(r.after_a_crash(NOW, NOW - 60, NOW - 2 * 86400, S), (0, S["wake_free"]))  # long ago
+        self.assertEqual(r.after_a_crash(NOW, NOW - 60, None, S), (0, S["wake_free"]))
+
+    def test_for_a_day_after_a_crash_the_card_is_woken_with_more_care(self):
+        tight = live(asleep=True, ram_free=S["wake_free"] + 700)
+        small = job(1, 1, ram=100)
+        self.assertEqual(r.fits(small, [], tight, S), "")
+        self.assertIn("not woken", r.fits(small, [], {**tight, "wake_free": 2 * S["wake_free"]}, S))
+
+    def test_idle_programs_are_asked_for_memory_before_the_pc_runs_dry(self):
+        self.assertIsNone(r.room_wanted(live(), [], S))
+        self.assertEqual(r.room_wanted(live(ram_free=900), [], S), 30)  # nobody waits and no job runs: the third crash
+        self.assertEqual(r.room_wanted(live(ram_free=500), [], S), 10)
+        self.assertEqual(r.room_wanted(live(), [dict(why="needs 1.5 GB of memory, 0.0 GB can be given")], S), 30)
+        self.assertIsNone(r.room_wanted(live(ram_free=500), [], {**S, "make_room": False}))
+
     def test_a_full_drive_stops_a_start(self):
         self.assertIn("drive", r.fits(job(1, 1), [], live(disk_free=900), S))
 

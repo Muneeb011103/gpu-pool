@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -16,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import blackbox
 import measure
 import pressure
+import rules
 from store import GUARD, HOME, KEEPER, LOGS, PYTHON, STATE, TAG, Store, cage_name, settings
 
 FRESH = 12  # seconds a look stays true for the others
@@ -91,6 +93,9 @@ class Guard:
         self.busy, self.heavy, self.work, self.said = collections.deque(maxlen=90), None, {}, ""
         self.boot, self.booted = measure.boot()
         self.began, self.cared, self.made_room, self.short_since = time.time(), 0, 0, None
+        starts = [at for at, _, _ in blackbox.unclean_starts(2)]
+        self.crashed_at = starts[-1] if starts and not TAG else None
+        self.settling = 0
 
     def look(self):
         s, running = settings(), self.store.those("running")
@@ -112,6 +117,9 @@ class Guard:
             for id, numbers in told.get("jobs", {}).items():
                 if int(id) in used:
                     used[int(id)].update(numbers)
+        signed_in = min((filetime(p["started"]) for p in everything.values() if p["name"].lower() == "explorer.exe"), default=self.booted)
+        self.settling, live["wake_free"] = rules.after_a_crash(now, signed_in, self.crashed_at, s)
+        live.setdefault("settling", self.settling)
         heavy = {j["id"] for j in running if not j["light"] and j["vram"] > 0}
         if heavy != self.heavy:
             self.busy.clear()  # how busy the card is must be measured anew
@@ -159,6 +167,8 @@ class Guard:
         if now - self.booted < 90 and not TAG:
             return  # let Windows start first
         for j in self.store.dead(everything):
+            if self.settling and j["state"] in ("running", "waiting"):
+                continue  # its turn comes when the PC has settled; what runs on a paid machine is looked for at once
             restarted = j.get("boot") not in (None, self.boot)
             verdict, why = after_death(j, restarted, s)
             self.say(f"number {j['id']} ({j['name']}): {verdict}: {why}")
@@ -184,15 +194,15 @@ class Guard:
                 subprocess.run(["taskkill", "/F", "/PID", str(tick["pid"])], capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
 
     def make_room(self, s, live, everything):
-        """A job waits only because real memory is missing. Programs that did nothing for half a minute (browsers in the background, chat
-        programs) are asked to give back what they do not use now. They keep running and nothing is closed."""
-        short = [j for j in self.store.those("waiting") if "GB of memory," in j["why"] or "is not woken" in j["why"]]
-        if not short or not s["make_room"]:
+        """A job waits only because real memory is missing, or the PC itself is short of it. Programs that did nothing for a while (browsers in
+        the background, chat programs) are asked to give back what they do not use now. They keep running and nothing is closed."""
+        patience = rules.room_wanted(live, self.store.those("waiting"), s)
+        if patience is None:
             self.short_since, self.work = None, {}
             return
         if self.short_since is None:
             self.short_since, self.work = live["at"], {p: v["work"] for p, v in everything.items()}
-        if live["at"] - self.short_since < 30 or live["at"] - self.made_room < 180:
+        if live["at"] - self.short_since < patience or live["at"] - self.made_room < 180:
             return
         front, ours = measure.front_program(), {os.getpid()} | {j["pid"] for j in self.store.those("waiting", "running", "for colab", "on colab")}
         for j in self.store.those("running"):
@@ -241,8 +251,42 @@ def after_death(job, restarted, s):
     return "lost", "its window or process ended without a word"
 
 
+def filetime(t):
+    """Windows' time of a program's start as seconds since 1970."""
+    return t / 1e7 - 11644473600
+
+
 def fingerprint():
     return max(f.stat().st_mtime for f in HOME.glob("*.py"))
+
+
+def fault_in_new_code():
+    """Tries the changed code in a program of its own, with a private list of jobs. "" when it works, else its last words."""
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as private:
+        run = dict(
+            env={**os.environ, "GPU_POOL_STATE": private}, capture_output=True, text=True, timeout=60, creationflags=subprocess.CREATE_NO_WINDOW
+        )
+        try:
+            done = subprocess.run([PYTHON, "-X", "utf8", str(HOME / "guard.py"), "check"], **run)
+        except (OSError, subprocess.TimeoutExpired) as trouble:
+            return type(trouble).__name__
+    return "" if done.returncode == 0 else (done.stderr.strip().splitlines() or ["it ended without a word"])[-1][:300]
+
+
+def check():
+    """One whole round without any job. An error in here means that this version must not take over."""
+    import gpu_pool
+    import runner
+
+    guard = Guard(Store())
+    s, live, running, users, everything = guard.look()
+    guard.act(s, live, running, everything)
+    guard.care(s, everything)
+    guard.make_room({**s, "make_room": False}, live, everything)
+    rules.fits(dict(id=0, light=False, vram=1, ram=1, commit=0, cores=1), running, live, s)
+    gpu_pool.picture(guard.store)
+    runner.Sight(guard.store)
+    return 0
 
 
 def main():
@@ -257,6 +301,16 @@ def main():
     guard.say(f"the guard starts (program {os.getpid()})" + (f"; the list of jobs was damaged and is kept as {damaged.name}" if damaged else ""))
     checked = 0
     while True:
+        changed = fingerprint()
+        if changed != code_then and time.time() - changed > 10:  # looked at first, so also a guard whose every look fails gets the repair
+            fault = fault_in_new_code()
+            if not fault:
+                guard.say("the code has changed; the guard starts again")
+                lock.release()
+                start_alone([PYTHON, "-X", "utf8", str(HOME / "guard.py")], LOGS / "guard.log")
+                return 0
+            guard.say(f"the new code does not work, so the old one goes on: {fault}")
+            code_then = changed
         try:
             s, live, running, users, everything = guard.look()
             guard.act(s, live, running, everything)
@@ -269,11 +323,6 @@ def main():
             if live["at"] - checked > (60 if live["at"] - guard.began < 300 else 86400) and not TAG:
                 checked = live["at"]  # Windows writes its own report a little after the start
                 guard.after_start()
-            if fingerprint() != code_then and time.time() - fingerprint() > 10:
-                guard.say("the code has changed; the guard starts again")
-                lock.release()
-                start_alone([PYTHON, "-X", "utf8", str(HOME / "guard.py")], LOGS / "guard.log")
-                return 0
             quiet = not running and not live["level"] and not guard.store.those("waiting", "for colab", "on colab")
             wrong = 0
             time.sleep(5 if quiet else 1.5)
@@ -287,4 +336,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(ensure() if sys.argv[1:] == ["start"] else main())
+    sys.exit({"start": ensure, "check": check}.get("".join(sys.argv[1:]), main)())
