@@ -1,0 +1,6 @@
+line-length = 150
+target-version = "py312"
+extend-exclude = ["state"]
+
+[lint]
+select = ["E9", "F"]

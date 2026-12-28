@@ -1,0 +1,101 @@
+{
+ "_what": "Settings of gpu-pool, the shared queue for the graphics card, the memory and Google Colab. Memory in MB, time in minutes. Your own values belong in settings.local.json, which is never published.",
+ "vram_reserve": 700,
+ "_ram": "A new job starts only when this much real and promised memory stays free.",
+ "ram_reserve": 1000,
+ "commit_reserve": 3000,
+ "_windows_needs": "A job that asks for more than the PC's memory minus this can never run here.",
+ "windows_needs": 4500,
+ "_pressure": "While jobs run. low: nothing new starts. short: one job is held still, its memory moves to the page file. dry: if holding does not help, a job goes back into the queue. slow_pages: pages read back from disk per second that show a PC slowed down by missing memory.",
+ "ram_low": 1000,
+ "ram_short": 600,
+ "ram_dry": 300,
+ "commit_low": 4000,
+ "commit_short": 2500,
+ "commit_dry": 1500,
+ "slow_pages": 6000,
+ "worth_holding": 150,
+ "longest_hold": 15,
+ "_card_full": "The card has less than card_full left and jobs use more than card_spill of the PC's memory instead of it.",
+ "card_full": 250,
+ "card_spill": 900,
+ "disk_reserve": 3000,
+ "cores_reserve": 2,
+ "_settled": "After this many minutes the unused part of a job's place may be lent to light jobs and to jobs that can resume.",
+ "settled_after": 5,
+ "_tries": "How often a job is started again by the pool: after it was sent back for memory, after it ran out of memory itself, and after a crash of the PC.",
+ "tries": {
+  "sent_back": 3,
+  "out_of_memory": 1,
+  "pc_crash": 2
+ },
+ "_make_room": "When a job waits only for memory, programs that did nothing for a while are asked to give back memory they do not use now.",
+ "make_room": true,
+ "_locked": "MB of the PC's memory that drivers hold locked. Above this nothing new starts on this PC's card, only on Colab. Right after a restart it is about 200; every measured crash (0x10E, first value 0x2D) came with 7000 or more and almost no free memory.",
+ "locked_limit": 4000,
+ "_wake": "MB of free memory that must be there before a sleeping card is woken for a job. The measured crashes happened while Windows set the card up again after its sleep.",
+ "wake_free": 1500,
+ "_busy": "A second full render joins only when the card was less busy than this in the last minute. Measured: our renderer keeps it 94% busy with 1.3 GB; two Blenders at once took exactly twice as long.",
+ "busy_below": 60,
+ "hottest": 87,
+ "patience": 30,
+ "outside_render_vram": 3000,
+ "_other_lock": "Name of a Windows lock that another program on this PC holds while it renders. gpu-pool takes the same lock for its renders, so both never render at the same moment. Empty: there is none.",
+ "other_lock": "",
+ "colab": {
+  "enabled": true,
+  "python": "",
+  "units_never_spent": 10,
+  "most_units_for_one_job": 15,
+  "_machines": "auto: a second machine is tried when it is worth it; when Google refuses it, one machine is used for a day. Or a number.",
+  "machines_at_once": "auto",
+  "_collect": "Jobs are collected before a machine is rented. It is rented when they ask for `full_at` of a card's memory, or when starting the machine would be at most `still_share` of the paid time, or after `gather` minutes.",
+  "full_at": 0.8,
+  "still_share": 0.2,
+  "gather": 10,
+  "jobs_on_one_machine": 6,
+  "setup": 2.5,
+  "upload_mb_a_second": 0.9,
+  "close_when_idle": 0.5,
+  "give_up_after": 240,
+  "silence_seconds": 300,
+  "worth_waiting_for_a_machine": 10,
+  "_cards": "vram = usable GB; speed = this PC's time divided by the card's time (after three jobs the measured value is used instead); units = per hour.",
+  "cards": {
+   "T4": {
+    "vram": 15,
+    "speed": 0.42,
+    "units": 1.32
+   },
+   "L4": {
+    "vram": 22,
+    "speed": 1.3,
+    "units": 1.7
+   },
+   "A100": {
+    "vram": 39,
+    "speed": 1.2,
+    "units": 5.4
+   },
+   "G4": {
+    "vram": 94,
+    "speed": 4.5,
+    "units": 10.0
+   }
+  },
+  "_python": "Python of the environment that holds Google's `google-colab-cli`, signed in once by hand. Set it in settings.local.json.",
+  "_day": "Never more than this many units in 24 hours, whatever the jobs ask for.",
+  "most_units_a_day": 25,
+  "long_line": 45,
+  "_long_line": "Minutes of renders in line on one machine from which a second machine is tried.",
+  "_silence": "When this PC says nothing, a machine with no running job is closed after silence_seconds. With running jobs it goes on until silence_units are used, so that a restarted PC finds it again.",
+  "silence_units": 0.7,
+  "_save": "Every so many minutes the finished files of a job that can resume come home, so a lost machine loses little.",
+  "save_every": 6,
+  "longest_machine_hours": 11
+ },
+ "_job_env": "Given to every job unless it sets them itself. A Python program with numpy promises itself about 1 GB for one thread per processor core; with 4 threads it is a quarter of that and mostly just as fast.",
+ "job_env": {
+  "OPENBLAS_NUM_THREADS": "4"
+ }
+}

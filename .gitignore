@@ -1,0 +1,24 @@
+# Only reviewed files are published; everything else on this PC stays here.
+*
+!.gitignore
+!LICENSE
+!README.md
+!AGENTS_SNIPPET.md
+!install.ps1
+!ruff.toml
+!settings.json
+!agent_gate.py
+!blackbox.py
+!colab_keeper.py
+!colab_worker.py
+!gpu_pool.py
+!guard.py
+!leak_test.py
+!measure.py
+!pressure.py
+!rules.py
+!runner.py
+!store.py
+!/tests/
+/tests/*
+!/tests/test_*.py
